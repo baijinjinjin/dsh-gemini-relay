@@ -3,51 +3,59 @@
 DSH ↔ Gemini Desktop 双向中继插件（v1.0）：
 
 - 不修改 DSH 核心代码，不提取 Cookie，不反代 `gemini.google.com`。
-- 配合独立无模型中继会话预设 `gemini-relay` 使用：user 消息入队转发到本机 `desktop-driver`（`127.0.0.1:8795`），Gemini 回答完成后通过 `relay_reply` 或桌面兜底抓取以 assistant 消息幂等写回原会话，绝不触发本地 LLM 二次推理。
+- 配合独立中继会话预设 `gemini-relay` 使用：user 消息入队转发到本机 `desktop-driver`（`127.0.0.1:8795`），Gemini 回答完成后通过 `relay_reply`（MCP）或桌面 UIA 兜底抓取以 assistant 消息幂等写回原会话。
+- 注册 DSH 原生模型适配器：`provider: gemini-desktop` / `model: gemini-desktop-relay`（`inputModalities: ['text', 'image']`）。**注意**：当前仅回传纯文本，不返回 inline 图片字节，也未内置与上游 `dsh-gemini-image` 的联动。
 - 暴露工具：`relay_reply`、`relay_status`、`relay_send`。
 - 暴露本机 Web API：`/plugins/dsh-gemini-relay/{status,mappings,settings,jobs,jobs/:id,send,reply}`（`auth: 'required'`）。
-- 注册 DSH 原生模型适配器：`provider: gemini-desktop` / `model: gemini-desktop-relay`（`inputModalities: ['text', 'image']`），并支持与 `dsh-gemini-image` 右侧栏「生图小会话」的 `ctx.llm.stream()` 动态转发分支互通。
-- 协议与防循环保护：使用精简 3 行 `[DSH_RELAY sid=... job=...]` 封装；自动剥离 `<system-reminder>`，本地秒回 DSH 会话标题生成/更新请求，并熔断拦截递归 `[DSH_RELAY]` 回声；用户中止时联动 `POST /cancel` 停止桌面监听。
-- 路由设置抽屉：支持持久化配置 `defaultGeminiUrl`、`replyMode`（`both|mcp|uia`）、`timeoutMs`（15s–600s）与 `wrapPrompt`；`both` 模式下对 UIA 回传保留 3500ms MCP 优先窗口。
-- 图片与附件支持：
+- 协议与防循环保护：精简 3 行 `[DSH_RELAY sid=... job=...]` 封装；自动剥离 `<system-reminder>`，本地秒回 DSH 会话标题生成/更新请求，熔断拦截递归 `[DSH_RELAY]` 回声；用户中止时联动 `POST /cancel` 停止桌面监听。
+- 路由设置抽屉：持久化配置 `defaultGeminiUrl`、`replyMode`（`both|mcp|uia`）、`timeoutMs`（15s–600s）与 `wrapPrompt`；`both` 模式下对 UIA 回传保留 3500ms MCP 优先窗口。
+- 图片与附件支持（DSH → Gemini 方向）：
   - 原生图片块经 `attachments.imageHostPath` 解析，对无扩展名的 DSH sha256 blob 按 `mediaType` 自动复制到 `%TEMP%\dsh-gemini-relay-media\` 补齐后缀，由 `uia-send.ps1` 走 `Clipboard::SetImage` 原生粘贴。
-  - 自动识别用户文本里的 `@"本地路径"`（含空格/中文路径）与无引号 `@X:\...` Windows 文件路径，仅在目标存在且为文件时去重附带发送（目录与不存在路径自动忽略），通过 Win32 Unicode 参数和 `Clipboard::SetFileDropList` 传递给 Gemini Desktop。
+  - 自动识别用户文本中的 `@"本地路径"`（含空格/中文路径）与无引号 `@X:\...` Windows 文件路径，仅在目标存在且为文件时去重附带发送（目录与不存在路径自动忽略），经 `Clipboard::SetFileDropList` 传递给 Gemini Desktop。
   - 非敏感媒体块形状日志写入 `~/.dsh/gemini-relay/adapter-media.log`。
-- `GET /jobs` 返回按 `createdAt` 排序的任务列表（`state.json` 上限 200 条自动裁剪），包含 `replyText`；客户端启动/刷新时会恢复消息流，并在 `queued/sending/waiting` 任务存在时每 1.5 秒轮询更新状态标注和回复正文。
-- 持久化状态：`~/.dsh/gemini-relay/state.json`。
+- `GET /jobs` 返回按 `createdAt` 排序的任务列表（`state.json` 上限 200 条自动裁剪），持久化于 `~/.dsh/gemini-relay/state.json`。
 
-## 安装
+## 前置条件
 
-### DSH Web（CLI）
+仅安装本插件无法独立完成闭环，需提前准备以下组件：
 
-```bash
-# 从 GitHub 仓库安装（推荐钉住 Release tag 或 commit）
-dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.0.0
+1. **Windows 桌面环境** + 已登录的 **Gemini Desktop** 客户端。
+2. **DSH（`>=0.3.0-0`）** 与 **Node.js `>=22`**。
+3. **`desktop-driver` 本机守护进程**：默认监听 `127.0.0.1:8795`，负责通过 UIA 向 Gemini Desktop 粘贴/发送消息、读取回复及响应 `/cancel`。
+4. **`dsh-as-mcp` 插件**（若需走 MCP 快速回传 `relay_reply` 或让 Gemini 读写本机文件）：默认监听 `127.0.0.1:8790/mcp`。
+5. **本地 OAuth 2.1 网关**（如 `dsh-mcp-gateway.mjs`，默认监听 `127.0.0.1:8791`）：为 `dsh-as-mcp` 提供 OAuth 2.1 鉴权封装，建议用 Windows 计划任务常驻。
+6. **Tailscale Funnel（或同类 HTTPS 反向隧道）**：将本机 `127.0.0.1:8791` 暴露为 `https://<your-node>.tailnet.ts.net` 等 HTTPS 地址，供 Gemini 远端连接 MCP。
 
-# 或下载 GitHub Release 中的 tarball 安装
-dsh plugin --profile web add ./dsh-gemini-relay-1.0.0.tgz
+## 完整部署流程
 
-# 校验配置层并重启
-dsh --profile web --dump-config
-```
+1. **安装并启用 `dsh-as-mcp`**：确认 `127.0.0.1:8790/mcp` 处于监听状态。
+2. **启动 `desktop-driver`**：确认 `127.0.0.1:8795` 监听正常，且本机已打开并登录 Gemini Desktop。
+3. **启动本地 OAuth 2.1 网关**：确认 `127.0.0.1:8791` 监听正常（可用计划任务开机自启）。
+4. **配置 Tailscale Funnel**：将 `127.0.0.1:8791` 暴露为 HTTPS 地址，并用 `tailscale status` 确认 `Funnel on`。
+5. **在 Gemini 中注册 MCP 连接器**：填入你的 `https://<your-node>.tailnet.ts.net` MCP 地址并完成 OAuth 2.1 授权登录。
+6. **安装 `dsh-gemini-relay`**：
+   - **DSH Web（CLI）**：
+     ```bash
+     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.0.0
+     # 或使用 Release tarball：
+     dsh plugin --profile web add ./dsh-gemini-relay-1.0.0.tgz
+     dsh --profile web --dump-config
+     ```
+   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.0.0` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
+7. **验证与日常使用**：
+   - 可用 `Get-NetTCPConnection -State Listen -LocalPort 8790,8791,8795` 核对三个本机端口。
+   - 未在 Gemini 对话中挂载 `@Dsh As Mcp` 时，回传自动走 UIA 兜底；挂载后可走 `relay_reply` 快速回传及本机文件/命令行工具。
 
-### DSH Desktop
+## 升级、卸载与残留清理
 
-在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.0.0` 或本地 `.tgz` 路径安装；完成后完全退出并重开 DSH Desktop。
-
-> 提示：本插件需配合本机 `desktop-driver`（默认 `127.0.0.1:8795`）及 Gemini Desktop 桌面客户端使用。
-
-## 卸载与清理
-
-- **DSH Web**：`dsh plugin --profile web remove dsh-gemini-relay` 后重启 `dsh web`。
-- **DSH Desktop**：在 **Settings → Plugins** 中停用并移除 `dsh-gemini-relay` 后完全退出并重开应用。
-- **可选手动清理外部数据**：
-  - 状态与日志：`~/.dsh/gemini-relay/`（`state.json`、`adapter-media.log`、`driver.log`）
+- **升级**：GitHub / tarball 安装不支持自动更新，请按 **停用 → 卸载 → 安装新版本 → 重启** 执行。
+- **卸载本体**：
+  - DSH Web：`dsh plugin --profile web remove dsh-gemini-relay` 后重启 `dsh web`。
+  - DSH Desktop：在 **Settings → Plugins** 中停用并移除 `dsh-gemini-relay`，然后完全退出并重开应用。
+- **需手动清理的外部残留**（DSH 不会自动删除）：
+  - 运行态与日志：`~/.dsh/gemini-relay/`（`state.json`、`adapter-media.log`、`driver.log`）
   - 临时图片缓存：`%TEMP%\dsh-gemini-relay-media\`
-
-## 升级
-
-GitHub / tarball 安装方式不支持自动更新，请按：**停用 → 卸载 → 安装新版本 → 重启** 执行。
+  - 外部服务与网络：`desktop-driver`（`8795`）、OAuth 2.1 网关计划任务（`8791`）、Tailscale Funnel 配置与 Gemini 中已注册的 MCP 连接器。
 
 ## 许可证
 
