@@ -36,12 +36,12 @@ DSH ↔ Gemini Desktop 双向中继插件（v1.0）：
 6. **安装 `dsh-gemini-relay`**：
    - **DSH Web（CLI）**：
      ```bash
-     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.0.0
+     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.0.1
      # 或使用 Release tarball：
-     dsh plugin --profile web add ./dsh-gemini-relay-1.0.0.tgz
+     dsh plugin --profile web add ./dsh-gemini-relay-1.0.1.tgz
      dsh --profile web --dump-config
      ```
-   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.0.0` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
+   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.0.1` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
 7. **验证与日常使用**：
    - 可用 `Get-NetTCPConnection -State Listen -LocalPort 8790,8791,8795` 核对三个本机端口。
    - 未在 Gemini 对话中挂载 `@Dsh As Mcp` 时，回传自动走 UIA 兜底；挂载后可走 `relay_reply` 快速回传及本机文件/命令行工具。

@@ -1,6 +1,6 @@
 {
   "name": "dsh-gemini-relay",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DSH <-> Gemini Desktop bidirectional relay plugin (v1.0).",
   "license": "MIT",
   "repository": {
@@ -46,7 +46,7 @@
   "dsh": {
     "id": "dsh-gemini-relay",
     "name": "Gemini 桌面中继",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "permissions": "仅绑定 127.0.0.1；读写 ~/.dsh/gemini-relay/state.json；向指定会话写入 assistant 消息且不触发本地模型。",
     "bundle": {
       "patch": "./cordis.patch.yml"
