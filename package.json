@@ -1,0 +1,60 @@
+{
+  "name": "dsh-gemini-relay",
+  "version": "1.0.0",
+  "description": "DSH <-> Gemini Desktop bidirectional relay plugin (v1.0).",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baijinjinjin/dsh-gemini-relay.git"
+  },
+  "homepage": "https://github.com/baijinjinjin/dsh-gemini-relay",
+  "bugs": {
+    "url": "https://github.com/baijinjinjin/dsh-gemini-relay/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/*.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "gemini",
+    "gemini-desktop",
+    "relay",
+    "mcp"
+  ],
+  "author": "dsh-gemini-relay authors",
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": "^0.3.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": "^0.3.0-0"
+  },
+  "dsh": {
+    "id": "dsh-gemini-relay",
+    "name": "Gemini 桌面中继",
+    "version": "1.0.0",
+    "permissions": "仅绑定 127.0.0.1；读写 ~/.dsh/gemini-relay/state.json；向指定会话写入 assistant 消息且不触发本地模型。",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}
