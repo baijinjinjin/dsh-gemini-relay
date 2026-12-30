@@ -25,7 +25,7 @@ DSH ↔ Gemini Desktop 双向中继插件（v1.1）：
 仅安装本插件无法独立完成闭环，需提前准备以下组件：
 
 1. **Windows 桌面环境** + 已登录的 **Gemini Desktop** 客户端。
-2. **DSH（`>=0.3.0-0`）** 与 **Node.js `>=22`**。
+2. **DSH（`>=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0`，已适配 `0.4.0-rc.1`）** 与 **Node.js `>=22`**。
 3. **`desktop-driver` 本机守护进程**：默认监听 `127.0.0.1:8795`，负责通过 UIA 向 Gemini Desktop 粘贴/发送消息、读取回复及响应 `/cancel`。
 4. **`dsh-as-mcp` 插件**（若需走 MCP 快速回传 `relay_reply`、`relay_send_image` 或让 Gemini 读写本机文件）：默认监听 `127.0.0.1:8790/mcp`。
 5. **本地 OAuth 2.1 网关**（如 `dsh-mcp-gateway.mjs`，默认监听 `127.0.0.1:8791`）：为 `dsh-as-mcp` 提供 OAuth 2.1 鉴权封装，建议用 Windows 计划任务常驻。
@@ -42,12 +42,12 @@ DSH ↔ Gemini Desktop 双向中继插件（v1.1）：
 6. **安装 `dsh-gemini-relay`**：
    - **DSH Web（CLI）**：
      ```bash
-     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.1.0
+     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.1.1
      # 或使用 Release tarball：
-     dsh plugin --profile web add ./dsh-gemini-relay-1.1.0.tgz
+     dsh plugin --profile web add ./dsh-gemini-relay-1.1.1.tgz
      dsh --profile web --dump-config
      ```
-   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.1.0` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
+   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.1.1` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
 7. **（可选）加载 `gemini-image-bridge` 扩展**：在 Chrome 打开 `chrome://extensions/` → 开启开发者模式 → 加载已解压的扩展程序（`gemini-image-bridge` 目录），保持目标 Gemini 网页标签页开启即可响应 `relay_send_image`。
 8. **验证与日常使用**：
    - 可用 `Get-NetTCPConnection -State Listen -LocalPort 8790,8791,8795,8796` 核对四个本机端口。
