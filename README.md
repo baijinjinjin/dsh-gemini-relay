@@ -42,12 +42,12 @@ DSH ↔ Gemini Desktop 双向中继插件（v1.1）：
 6. **安装 `dsh-gemini-relay`**：
    - **DSH Web（CLI）**：
      ```bash
-     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.1.1
+     dsh plugin --profile web add github:baijinjinjin/dsh-gemini-relay#v1.1.2
      # 或使用 Release tarball：
-     dsh plugin --profile web add ./dsh-gemini-relay-1.1.1.tgz
+     dsh plugin --profile web add ./dsh-gemini-relay-1.1.2.tgz
      dsh --profile web --dump-config
      ```
-   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.1.1` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
+   - **DSH Desktop**：在 **Settings → Plugins → Add plugin** 中输入 `github:baijinjinjin/dsh-gemini-relay#v1.1.2` 或本地 `.tgz` 路径安装；完成后**完全退出并重开 DSH Desktop**。
 7. **（可选）加载 `gemini-image-bridge` 扩展**：在 Chrome 打开 `chrome://extensions/` → 开启开发者模式 → 加载已解压的扩展程序（`gemini-image-bridge` 目录），保持目标 Gemini 网页标签页开启即可响应 `relay_send_image`。
 8. **验证与日常使用**：
    - 可用 `Get-NetTCPConnection -State Listen -LocalPort 8790,8791,8795,8796` 核对四个本机端口。

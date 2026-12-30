@@ -457,7 +457,7 @@ export function apply(ctx, config = {}) {
         return sendJson(res, 200, {
           ok: true,
           plugin: name,
-          version: '1.1.1',
+          version: '1.1.2',
           driverUrl,
           driver,
           gateway,
