@@ -1,5 +1,5 @@
 /**
- * dsh-gemini-relay — DSH ↔ Gemini Desktop 双向中继插件（v1.0）。
+ * dsh-gemini-relay — DSH ↔ Gemini Desktop 双向中继插件（v1.1）。
  *
  * 原则：
  * - 不修改 DSH 核心代码；
@@ -9,7 +9,9 @@
 
 import http from 'node:http'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { spawn, execFile } from 'node:child_process'
 import { StateStore } from './lib/state-store.js'
 import { RelayEngine } from './lib/relay-engine.js'
@@ -31,6 +33,9 @@ const DEFAULT_GATEWAY_ENTRY =
 const DEFAULT_CALLBACK_PORT = Number(process.env.RELAY_PLUGIN_PORT || 8796)
 const DEFAULT_TIMEOUT_MS = Number(process.env.RELAY_JOB_TIMEOUT_MS || 120_000)
 const MAX_BODY_BYTES = 2 * 1024 * 1024
+const MAX_MEDIA_BODY_BYTES = 16 * 1024 * 1024
+const PNG_SIGNATURE_HEX = '89504e470d0a1a0a'
+const PNG_DATA_URL_PREFIX = 'data:image/png;base64,'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload)
@@ -123,7 +128,79 @@ export function apply(ctx, config = {}) {
     cancelDeliver: createHttpCancel(driverUrl, sharedToken),
     defaultTimeoutMs,
   })
-  const tools = buildRelayTools(engine)
+  const mediaCommands = []
+  const mediaCommandWaiters = new Set()
+  const pendingMediaResolvers = new Map()
+
+  function resolvePendingMedia(commandId, result) {
+    if (!commandId) return false
+    const pending = pendingMediaResolvers.get(commandId)
+    if (!pending) return false
+    clearTimeout(pending.timer)
+    pendingMediaResolvers.delete(commandId)
+    pending.resolve(result)
+    return true
+  }
+
+  function dispatchMediaCommand(command) {
+    for (const waiter of mediaCommandWaiters) {
+      mediaCommandWaiters.delete(waiter)
+      waiter(command)
+      return true
+    }
+    mediaCommands.push(command)
+    if (mediaCommands.length > 50) mediaCommands.shift()
+    return false
+  }
+
+  function requestMediaCapture({
+    sessionId,
+    jobId,
+    imageIndex = -1,
+    tabUrlContains = '',
+    timeoutMs = 20_000,
+  } = {}) {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+    const jid = typeof jobId === 'string' ? jobId.trim() : ''
+    if (!sid || !jid) {
+      return Promise.resolve({ ok: false, status: 400, error: 'sessionId and jobId are required' })
+    }
+    const existingJob = store.getJob(jid)
+    if (existingJob && existingJob.dshSessionId !== sid) {
+      return Promise.resolve({ ok: false, status: 409, error: 'jobId belongs to a different sessionId' })
+    }
+    const effectiveTimeout = Number.isFinite(timeoutMs)
+      ? Math.min(120_000, Math.max(3_000, Math.round(timeoutMs)))
+      : 20_000
+    const commandId = `mcmd-${crypto.randomUUID()}`
+    const command = {
+      commandId,
+      sessionId: sid,
+      jobId: jid,
+      imageIndex: Number.isInteger(imageIndex) ? imageIndex : -1,
+      tabUrlContains: typeof tabUrlContains === 'string' ? tabUrlContains.trim() : '',
+      createdAt: Date.now(),
+    }
+
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingMediaResolvers.delete(commandId)
+        const idx = mediaCommands.findIndex((c) => c.commandId === commandId)
+        if (idx >= 0) mediaCommands.splice(idx, 1)
+        resolve({
+          ok: false,
+          status: 504,
+          commandId,
+          error: `timeout after ${effectiveTimeout}ms waiting for Gemini Image Bridge extension`,
+        })
+      }, effectiveTimeout)
+      timer.unref?.()
+      pendingMediaResolvers.set(commandId, { resolve, timer })
+      dispatchMediaCommand(command)
+    })
+  }
+
+  const tools = buildRelayTools(engine, { requestMediaCapture })
   let driverChild = null
 
   async function probeDriverHealth(timeoutMs = 1000) {
@@ -274,10 +351,19 @@ export function apply(ctx, config = {}) {
   }
 
   if (typeof ctx.effect === 'function') {
-    ctx.effect(() => () => engine.dispose(), 'dsh-gemini-relay: engine timers')
+    ctx.effect(() => () => {
+      engine.dispose()
+      for (const pending of pendingMediaResolvers.values()) clearTimeout(pending.timer)
+      pendingMediaResolvers.clear()
+      for (const waiter of mediaCommandWaiters) {
+        try { waiter(null) } catch {}
+      }
+      mediaCommandWaiters.clear()
+      mediaCommands.length = 0
+    }, 'dsh-gemini-relay: engine timers')
   }
 
-  // 注册 3 个轻量工具到 DSH tools 服务（若存在）
+  // 注册 4 个轻量工具到 DSH tools 服务（若存在）
   ctx.inject(['tools'], (scoped) => {
     const registry = scoped?.tools
     if (!registry || typeof registry.register !== 'function') return
@@ -317,6 +403,37 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  function resolveSessionCwd(sessionId) {
+    try {
+      const sessions = typeof ctx?.get === 'function' ? ctx.get('sessions') : undefined
+      if (!sessions || !sessionId) return null
+      const list = typeof sessions.list === 'function' ? sessions.list() : undefined
+      const candidates = [
+        typeof sessions.get === 'function' ? sessions.get(sessionId) : undefined,
+        sessions.byId?.[sessionId],
+        Array.isArray(list) ? list.find((entry) => entry?.id === sessionId) : undefined,
+        list?.byId?.[sessionId],
+        typeof sessions.getSnapshot === 'function' ? sessions.getSnapshot()?.byId?.[sessionId] : undefined,
+      ]
+      for (const candidate of candidates) {
+        const dir = candidate?.header?.cwd ?? candidate?.cwd ?? candidate?.workingDirectory
+        if (typeof dir === 'string' && dir.trim() !== '' && path.isAbsolute(dir)) {
+          return dir.trim()
+        }
+      }
+      const fromFn = typeof sessions.cwd === 'function' ? sessions.cwd(sessionId) : undefined
+      if (typeof fromFn === 'string' && fromFn.trim() !== '' && path.isAbsolute(fromFn)) {
+        return fromFn.trim()
+      }
+    } catch {}
+    return null
+  }
+
+  function safeFileToken(raw, fallback = 'img') {
+    const cleaned = String(raw || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)
+    return cleaned || fallback
+  }
+
   // 挂载本机 HTTP API：/plugins/dsh-gemini-relay/*
   const handler = async (req, res) => {
     const auth = checkLocalAuth(req, sharedToken)
@@ -340,7 +457,7 @@ export function apply(ctx, config = {}) {
         return sendJson(res, 200, {
           ok: true,
           plugin: name,
-          version: '1.0.0',
+          version: '1.1.0',
           driverUrl,
           driver,
           gateway,
@@ -467,6 +584,166 @@ export function apply(ctx, config = {}) {
           source: body.source || 'mcp',
         })
         return sendJson(res, result.ok ? 200 : result.status || 400, result)
+      }
+
+      if (suffix === 'media-command' && method === 'GET') {
+        const waitRaw = Number(url.searchParams.get('waitMs') || 25_000)
+        const waitMs = Number.isFinite(waitRaw) ? Math.min(55_000, Math.max(1_000, Math.round(waitRaw))) : 25_000
+        if (mediaCommands.length > 0) {
+          const command = mediaCommands.shift()
+          return sendJson(res, 200, { ok: true, command })
+        }
+        return await new Promise((resolve) => {
+          let settled = false
+          const finish = (command) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            mediaCommandWaiters.delete(finish)
+            sendJson(res, 200, { ok: true, command })
+            resolve()
+          }
+          const timer = setTimeout(() => finish(null), waitMs)
+          timer.unref?.()
+          mediaCommandWaiters.add(finish)
+          req.on('close', () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            mediaCommandWaiters.delete(finish)
+            resolve()
+          })
+        })
+      }
+
+      if (suffix === 'media-command-error' && method === 'POST') {
+        const body = await readJsonBody(req)
+        const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : ''
+        const error = typeof body.error === 'string' && body.error.trim() ? body.error.trim() : 'capture failed'
+        const resolved = resolvePendingMedia(commandId, {
+          ok: false,
+          status: 502,
+          commandId,
+          error,
+        })
+        return sendJson(res, 200, { ok: true, resolved, commandId })
+      }
+
+      if (suffix === 'media-request' && method === 'POST') {
+        const body = await readJsonBody(req)
+        const result = await requestMediaCapture({
+          sessionId: body.sessionId,
+          jobId: body.jobId,
+          imageIndex: Number.isInteger(body.imageIndex) ? body.imageIndex : -1,
+          tabUrlContains: typeof body.tabUrlContains === 'string' ? body.tabUrlContains.trim() : '',
+          timeoutMs: Number.isFinite(body.timeoutMs) ? body.timeoutMs : 20_000,
+        })
+        return sendJson(res, result.ok ? 200 : result.status || 500, result)
+      }
+
+      if (suffix === 'media' && method === 'POST') {
+        const body = await readJsonBody(req, MAX_MEDIA_BODY_BYTES)
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+        const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : ''
+        if (!sessionId || !jobId) {
+          return sendJson(res, 400, { ok: false, error: 'sessionId and jobId are required' })
+        }
+        const existingJob = store.getJob(jobId)
+        if (existingJob && existingJob.dshSessionId !== sessionId) {
+          return sendJson(res, 409, { ok: false, error: 'jobId belongs to a different sessionId' })
+        }
+
+        const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : ''
+        if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
+          return sendJson(res, 400, { ok: false, error: 'dataUrl must start with data:image/png;base64,' })
+        }
+        const buf = Buffer.from(dataUrl.slice(PNG_DATA_URL_PREFIX.length), 'base64')
+        if (buf.length < 24) {
+          return sendJson(res, 400, { ok: false, error: 'decoded PNG buffer is too small' })
+        }
+        const sigHex = buf.subarray(0, 8).toString('hex')
+        if (sigHex !== PNG_SIGNATURE_HEX) {
+          return sendJson(res, 400, { ok: false, error: `invalid PNG signature: ${sigHex}` })
+        }
+        const width = buf.readUInt32BE(16)
+        const height = buf.readUInt32BE(20)
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+
+        const sessionCwd = resolveSessionCwd(sessionId)
+        const inWorkspace = Boolean(sessionCwd)
+        const outDir = sessionCwd || path.join(os.homedir(), '.dsh', 'gemini-relay', 'media')
+        fs.mkdirSync(outDir, { recursive: true })
+        const fileName = `gemini-relay-${safeFileToken(jobId, 'job')}-${sha256.slice(0, 8)}.png`
+        const outPath = path.join(outDir, fileName)
+        let reusedExisting = false
+        try {
+          fs.writeFileSync(outPath, buf, { flag: 'wx' })
+        } catch (err) {
+          if (err && err.code === 'EEXIST') {
+            reusedExisting = true
+          } else {
+            throw err
+          }
+        }
+
+        const imageMeta = {
+          fileName,
+          filePath: outPath,
+          markdownRef: fileName,
+          inWorkspace,
+          mimeType: 'image/png',
+          bytes: buf.length,
+          width,
+          height,
+          sha256,
+          source: 'gemini-image-bridge',
+          emitted: false,
+        }
+
+        const attached = engine.attachImage({ sessionId, jobId, image: imageMeta })
+        if (!attached.ok) {
+          return sendJson(res, attached.status || 400, attached)
+        }
+
+        // 若文本回复已经先一步完成（且本张图尚未发出），补发一条纯 Markdown 图片消息
+        let appendedLate = false
+        const currentJob = store.getJob(jobId)
+        if (!attached.duplicate && currentJob?.status === 'replied') {
+          const md = `![生成图像](${fileName})`
+          await sessionAdapter.appendAssistantMessage({
+            sessionId,
+            text: md,
+            jobId: `${jobId}-img-${sha256.slice(0, 8)}`,
+            source: 'ext',
+          })
+          const imgs = Array.isArray(currentJob.images) ? currentJob.images : []
+          store.patchJob(jobId, {
+            images: imgs.map((item) => (item?.sha256 === sha256 ? { ...item, emitted: true } : item)),
+          })
+          appendedLate = true
+        }
+
+        const responsePayload = {
+          ok: true,
+          duplicate: Boolean(attached.duplicate),
+          reusedExisting,
+          appendedLate,
+          inWorkspace,
+          sessionId,
+          jobId,
+          file: outPath,
+          fileName,
+          markdownRef: fileName,
+          bytes: buf.length,
+          width,
+          height,
+          sha256,
+        }
+        const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : ''
+        if (commandId) {
+          resolvePendingMedia(commandId, { ...responsePayload, commandId })
+        }
+        return sendJson(res, 200, responsePayload)
       }
 
       return sendJson(res, 404, { ok: false, error: `unknown route: ${suffix}` })

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { StateStore } from '../lib/state-store.js'
 import { RelayEngine } from '../lib/relay-engine.js'
 import { wrapRelayPrompt, parseRelayHeader } from '../lib/protocol.js'
+import { buildRelayTools } from '../lib/tools.js'
 
 function makeHarness(deliverImpl, opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-test-'))
@@ -129,6 +130,54 @@ test('duplicate messageId for same session is skipped', async () => {
     assert.equal(b.duplicate, true)
     assert.equal(a.job.jobId, b.job.jobId)
     assert.equal(count, 1)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('attachImage deduplicates by sha256 and rejects session mismatch with 409', async () => {
+  const h = makeHarness(async () => ({ transport: 'mock' }))
+  try {
+    await h.engine.enqueue({ sessionId: 's1', text: 'draw a cat', jobId: 'job-img' })
+    const img = {
+      fileName: 'gemini-relay-job-img-deadbeef.png',
+      filePath: '/tmp/gemini-relay-job-img-deadbeef.png',
+      markdownRef: 'gemini-relay-job-img-deadbeef.png',
+      inWorkspace: true,
+      mimeType: 'image/png',
+      bytes: 1024,
+      width: 512,
+      height: 512,
+      sha256: 'deadbeefdeadbeef',
+      source: 'gemini-image-bridge',
+      emitted: false,
+    }
+    const first = h.engine.attachImage({ sessionId: 's1', jobId: 'job-img', image: img })
+    const second = h.engine.attachImage({ sessionId: 's1', jobId: 'job-img', image: img })
+    const conflict = h.engine.attachImage({ sessionId: 's2', jobId: 'job-img', image: img })
+    assert.equal(first.ok, true)
+    assert.equal(first.duplicate, false)
+    assert.equal(second.ok, true)
+    assert.equal(second.duplicate, true)
+    assert.equal(conflict.ok, false)
+    assert.equal(conflict.status, 409)
+    const status = h.engine.getStatus('job-img')
+    assert.equal(status.images.length, 1)
+    assert.equal(status.images[0].sha256, 'deadbeefdeadbeef')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('buildRelayTools exposes relay_send_image only when requestMediaCapture is provided', () => {
+  const h = makeHarness(async () => ({ transport: 'mock' }))
+  try {
+    const withoutMedia = buildRelayTools(h.engine).map((t) => t.name)
+    assert.deepEqual(withoutMedia, ['relay_reply', 'relay_status', 'relay_send'])
+    const withMedia = buildRelayTools(h.engine, {
+      requestMediaCapture: async () => ({ ok: true }),
+    }).map((t) => t.name)
+    assert.deepEqual(withMedia, ['relay_reply', 'relay_status', 'relay_send', 'relay_send_image'])
   } finally {
     h.cleanup()
   }

@@ -1,7 +1,7 @@
 {
   "name": "dsh-gemini-relay",
-  "version": "1.0.1",
-  "description": "DSH <-> Gemini Desktop bidirectional relay plugin (v1.0).",
+  "version": "1.1.0",
+  "description": "DSH <-> Gemini Desktop bidirectional relay plugin with command-driven image return (v1.1).",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -46,8 +46,8 @@
   "dsh": {
     "id": "dsh-gemini-relay",
     "name": "Gemini 桌面中继",
-    "version": "1.0.1",
-    "permissions": "仅绑定 127.0.0.1；读写 ~/.dsh/gemini-relay/state.json；向指定会话写入 assistant 消息且不触发本地模型。",
+    "version": "1.1.0",
+    "permissions": "仅绑定 127.0.0.1；读写 ~/.dsh/gemini-relay/（含 state.json 与 media/ 兜底目录）；向指定会话写入 assistant 消息且不触发本地模型；经 /media 回传的 PNG 以 wx 模式落盘至对应会话 cwd。",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
